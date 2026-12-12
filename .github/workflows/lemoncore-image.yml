@@ -1,0 +1,130 @@
+# Builds Jay's lemoncore Shelfmark image (upstream release + Seerr-style request
+# patches) and publishes it to ghcr.io/du0drag0n/shelfmark. Deployed on nitrogen via
+# the ebooks stack in du0drag0n/lemoncore-stacks.
+#
+# The checks run first; the image is only pushed when they pass.
+name: Lemoncore image
+
+on:
+  push:
+    branches: [lemoncore]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lemoncore-image
+  cancel-in-progress: true
+
+jobs:
+  python:
+    if: github.repository == 'du0drag0n/shelfmark'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.3"
+          python-version: "3.14"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: make install-python-dev
+
+      - name: Lint
+        run: make python-lint
+
+      - name: Check formatting
+        run: make python-format
+
+      - name: Typecheck
+        run: make python-typecheck
+
+      - name: Run tests
+        run: make python-test
+
+  frontend:
+    if: github.repository == 'du0drag0n/shelfmark'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: "npm"
+          cache-dependency-path: src/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: make install-ci
+
+      - name: Lint
+        run: make frontend-lint
+
+      - name: Check formatting
+        run: make frontend-format
+
+      - name: Typecheck
+        run: make frontend-typecheck
+
+      - name: Run tests
+        run: make frontend-test
+
+  image:
+    needs: [python, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0 # git describe needs the upstream release tags
+
+      - name: Read versions
+        id: v
+        run: |
+          echo "date=$(date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+          echo "upstream=$(git describe --tags --abbrev=0 2>/dev/null || echo unknown)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=lemoncore
+            type=sha,prefix=lemoncore-
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: shelfmark
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            BUILD_VERSION=${{ steps.v.outputs.date }}-${{ github.sha }}
+            RELEASE_VERSION=${{ steps.v.outputs.upstream }}-lemoncore
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=lemoncore
+          cache-to: type=gha,scope=lemoncore,ignore-error=true
+          provenance: false

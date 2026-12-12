@@ -579,6 +579,21 @@ def _notify_admin_for_request_event(
         )
 
 
+def _start_auto_download(created_rows: list[dict[str, Any]]) -> None:
+    """Search new requests straight away when "Auto-approve every request" is on.
+
+    Best effort: a failure here must not fail the request, which the next cycle searches anyway.
+    """
+    if not created_rows:
+        return
+    try:
+        from shelfmark.core import hardcover_scheduler
+
+        hardcover_scheduler.trigger_requests_async([int(row["id"]) for row in created_rows])
+    except Exception:
+        logger.exception("Could not start auto-download for new requests")
+
+
 def register_request_routes(
     app: Flask,
     user_db: UserDB,
@@ -729,6 +744,7 @@ def register_request_routes(
             event=NotificationEvent.REQUEST_CREATED,
             request_row=created,
         )
+        _start_auto_download([created])
 
         return jsonify(created), 201
 
@@ -822,6 +838,8 @@ def register_request_routes(
                 request_row=created,
             )
             results_by_index[index] = created
+
+        _start_auto_download(created_rows)
 
         for index, prepared in download_prepared_items:
             try:

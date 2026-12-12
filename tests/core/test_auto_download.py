@@ -3732,12 +3732,16 @@ class TestOwnerPolicyGate:
     """
 
     @staticmethod
-    def _setup(monkeypatch, *, policy, auth_mode="builtin", searched=None):
+    def _setup(monkeypatch, *, policy, auth_mode="builtin", searched=None, approve_all=False):
         """Turn auto-download on with two sources, the given policy and auth mode.
 
         Every source has a match.
         """
-        monkeypatch.setattr(auto_download, "app_config", _Config(AUTO_DOWNLOAD_ENABLED=True))
+        monkeypatch.setattr(
+            auto_download,
+            "app_config",
+            _Config(AUTO_DOWNLOAD_ENABLED=True, AUTO_DOWNLOAD_APPROVE_REQUESTS=approve_all),
+        )
         monkeypatch.setattr(
             auto_download, "_configured_source_priority", lambda _ct: ["first", "second"]
         )
@@ -3784,6 +3788,75 @@ class TestOwnerPolicyGate:
         assert searched == []
         # No backoff state, note or review: the same as a manual request awaiting review.
         assert user_db.get_request(row["id"]) == row
+
+    @pytest.mark.parametrize("mode", ["request_book", "request_release"])
+    def test_approving_every_request_fulfils_one_awaiting_approval(
+        self, user_db, monkeypatch, mode
+    ):
+        self._setup(
+            monkeypatch,
+            policy={"REQUESTS_ENABLED": True, "REQUEST_POLICY_DEFAULT_AUDIOBOOK": mode},
+            approve_all=True,
+        )
+        admin = user_db.create_user(username="admin", role="admin")
+        reader = user_db.create_user(username="reader", role="user")
+        row = _pending_request(user_db, reader["id"])
+
+        summary = self._run(user_db, admin)
+
+        assert summary["queued"] == 1
+        assert user_db.get_request(row["id"])["status"] == "fulfilled"
+
+    def test_approving_every_request_still_leaves_a_blocked_content_type(
+        self, user_db, monkeypatch
+    ):
+        self._setup(
+            monkeypatch,
+            policy={"REQUESTS_ENABLED": True, "REQUEST_POLICY_DEFAULT_AUDIOBOOK": "blocked"},
+            approve_all=True,
+        )
+        admin = user_db.create_user(username="admin", role="admin")
+        reader = user_db.create_user(username="reader", role="user")
+        row = _pending_request(user_db, reader["id"])
+
+        summary = self._run(user_db, admin)
+
+        assert summary["awaiting_approval"] == 1
+        assert user_db.get_request(row["id"]) == row
+
+    def test_approving_every_request_skips_a_blocked_source_only(self, user_db, monkeypatch):
+        searched: list[str] = []
+        policy = {
+            **self.APPROVAL,
+            "REQUEST_POLICY_RULES": [
+                {"source": "first", "content_type": "audiobook", "mode": "blocked"}
+            ],
+        }
+        self._setup(monkeypatch, policy=policy, searched=searched, approve_all=True)
+        admin = user_db.create_user(username="admin", role="admin")
+        reader = user_db.create_user(username="reader", role="user")
+        _pending_request(user_db, reader["id"])
+
+        assert self._run(user_db, admin)["queued"] == 1
+        assert searched == ["second"]
+
+    def test_approving_every_request_needs_automatic_downloads_on(self, monkeypatch):
+        monkeypatch.setattr(
+            auto_download, "app_config", _Config(AUTO_DOWNLOAD_APPROVE_REQUESTS=True)
+        )
+
+        assert auto_download.approve_requests_enabled() is False
+        assert auto_download.default_provider_filter() == "hardcover"
+
+    def test_approving_every_request_lifts_the_hardcover_only_filter(self, monkeypatch):
+        monkeypatch.setattr(
+            auto_download,
+            "app_config",
+            _Config(AUTO_DOWNLOAD_ENABLED=True, AUTO_DOWNLOAD_APPROVE_REQUESTS=True),
+        )
+
+        assert auto_download.approve_requests_enabled() is True
+        assert auto_download.default_provider_filter() is None
 
     def test_a_request_the_owner_could_download_directly_is_fulfilled(self, user_db, monkeypatch):
         self._setup(monkeypatch, policy=self.DIRECT)

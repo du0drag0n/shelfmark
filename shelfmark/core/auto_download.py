@@ -1327,6 +1327,32 @@ def _configured_source_priority(content_type: str) -> list[str]:
     return [src["name"] for src in available if src.get("enabled")]
 
 
+APPROVE_REQUESTS_SETTING = "AUTO_DOWNLOAD_APPROVE_REQUESTS"
+
+
+def approve_requests_enabled() -> bool:
+    """True when auto-download should fulfil every pending request, Seerr-style.
+
+    Needs automatic downloads on as well. Requests from owners who may only request are then
+    fulfilled too, and requests from every metadata provider qualify, not only Hardcover.
+    """
+    return coerce_bool(app_config.get("AUTO_DOWNLOAD_ENABLED", False), default=False) and (
+        coerce_bool(app_config.get(APPROVE_REQUESTS_SETTING, False), default=False)
+    )
+
+
+def default_provider_filter() -> str | None:
+    """The provider a scheduled pass is limited to: Hardcover, or none when approving all."""
+    return None if approve_requests_enabled() else "hardcover"
+
+
+# The policy modes a request's owner may have for auto-download to fulfil it from a source.
+_DIRECT_MODES = frozenset({PolicyMode.DOWNLOAD})
+_APPROVE_ALL_MODES = frozenset(
+    {PolicyMode.DOWNLOAD, PolicyMode.REQUEST_RELEASE, PolicyMode.REQUEST_BOOK}
+)
+
+
 class OwnerPolicy:
     """What a request's owner could download without asking, read once per pass.
 
@@ -1336,6 +1362,9 @@ class OwnerPolicy:
     from any source. Anyone else may only use the sources whose resolved policy mode is
     ``download``. A request with no such source is left exactly as it is, pending for an
     admin, like any other request awaiting review.
+
+    With ``AUTO_DOWNLOAD_APPROVE_REQUESTS`` on (see ``approve_requests_enabled``), every
+    source whose mode is not ``blocked`` counts, so requests are approved Seerr-style.
     """
 
     def __init__(self, user_db: UserDB, *, auth_mode: str | None = None) -> None:
@@ -1347,6 +1376,8 @@ class OwnerPolicy:
 
         self._user_db = user_db
         self._bypass = (auth_mode or load_active_auth_mode()) == AUTH_MODE_NONE
+        # With "Auto-approve every request" on, a source counts unless it is blocked.
+        self._allowed_modes = _APPROVE_ALL_MODES if approve_requests_enabled() else _DIRECT_MODES
         self._global: Mapping[str, Any] | None = None
         self._owners: dict[int, tuple[bool, dict[str, Any]] | None] = {}
 
@@ -1393,7 +1424,7 @@ class OwnerPolicy:
                 global_settings=self._global,
                 user_settings=settings,
             )
-            == PolicyMode.DOWNLOAD
+            in self._allowed_modes
         ]
 
     def may_fulfil(self, row: dict[str, Any]) -> bool:

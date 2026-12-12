@@ -20,10 +20,12 @@ def _isolated_scheduler(monkeypatch):
     monkeypatch.setattr(scheduler, "_ctx", {})
     monkeypatch.setattr(scheduler, "_run_lock", threading.Lock())
     monkeypatch.setattr(scheduler, "app_config", _Config())
+    monkeypatch.setattr("shelfmark.core.auto_download.app_config", _Config())
 
 
 def _configure(monkeypatch, **values):
     monkeypatch.setattr(scheduler, "app_config", _Config(**values))
+    monkeypatch.setattr("shelfmark.core.auto_download.app_config", _Config(**values))
 
 
 @pytest.mark.parametrize(
@@ -107,6 +109,7 @@ class TestRunOnce:
                 user_db,
                 {
                     "queue_release": queue_release,
+                    "provider_filter": "hardcover",
                     "db_path": "/data/users.db",
                     "ignore_backoff": False,
                 },
@@ -140,6 +143,84 @@ class TestRunOnce:
         scheduler.run_once()
 
         assert scheduler._run_lock.locked() is False
+
+    def test_approving_every_request_searches_every_provider(self, monkeypatch, calls):
+        _configure(monkeypatch, AUTO_DOWNLOAD_ENABLED=True, AUTO_DOWNLOAD_APPROVE_REQUESTS=True)
+        scheduler.configure(object(), object(), None)
+
+        scheduler.run_once()
+
+        assert calls["auto"][0][1]["provider_filter"] is None
+
+
+class TestNewRequests:
+    """With "Auto-approve every request" on, a new request is searched straight away."""
+
+    @pytest.fixture
+    def auto_calls(self, monkeypatch):
+        recorded = []
+
+        def _auto(user_db, **kwargs):
+            recorded.append((user_db, kwargs))
+            return {"queued": 1}
+
+        monkeypatch.setattr("shelfmark.core.auto_download.auto_download_pending", _auto)
+        return recorded
+
+    def test_nothing_starts_while_approving_every_request_is_off(self, monkeypatch, auto_calls):
+        _configure(monkeypatch, AUTO_DOWNLOAD_ENABLED=True)
+        scheduler.configure(object(), object(), None)
+
+        assert scheduler.trigger_requests_async([7]) is False
+        assert auto_calls == []
+
+    def test_nothing_starts_without_automatic_downloads(self, monkeypatch, auto_calls):
+        _configure(monkeypatch, AUTO_DOWNLOAD_APPROVE_REQUESTS=True)
+        scheduler.configure(object(), object(), None)
+
+        assert scheduler.trigger_requests_async([7]) is False
+
+    def test_only_the_new_requests_are_searched_from_every_provider(self, monkeypatch, auto_calls):
+        _configure(monkeypatch, AUTO_DOWNLOAD_ENABLED=True, AUTO_DOWNLOAD_APPROVE_REQUESTS=True)
+        user_db, queue_release = object(), object()
+        scheduler.configure(user_db, queue_release, "/data/users.db")
+
+        assert scheduler.run_for_requests(frozenset({7, 8})) == {"queued": 1}
+        assert auto_calls == [
+            (
+                user_db,
+                {
+                    "queue_release": queue_release,
+                    "provider_filter": None,
+                    "db_path": "/data/users.db",
+                    "only_request_ids": frozenset({7, 8}),
+                },
+            )
+        ]
+        assert scheduler._run_lock.locked() is False
+
+    def test_the_search_runs_in_the_background(self, monkeypatch):
+        _configure(monkeypatch, AUTO_DOWNLOAD_ENABLED=True, AUTO_DOWNLOAD_APPROVE_REQUESTS=True)
+        finished = threading.Event()
+        seen = []
+
+        def _run(request_ids):
+            seen.append(request_ids)
+            finished.set()
+
+        monkeypatch.setattr(scheduler, "run_for_requests", _run)
+
+        assert scheduler.trigger_requests_async([3, 3, 4]) is True
+        assert finished.wait(timeout=5)
+        assert seen == [frozenset({3, 4})]
+
+    def test_a_running_cycle_is_waited_for_and_then_given_up_on(self, monkeypatch, auto_calls):
+        monkeypatch.setattr(scheduler, "_NEW_REQUEST_WAIT_SECONDS", 0.05)
+        scheduler.configure(object(), object(), None)
+
+        with scheduler._run_lock:
+            assert scheduler.run_for_requests(frozenset({1})) is None
+        assert auto_calls == []
 
 
 class TestTriggerAsync:

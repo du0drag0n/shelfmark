@@ -4,7 +4,9 @@ import type { CreateRequestPayload } from '../types/index';
 import {
   applyRequestNoteToPayload,
   buildRequestConfirmationPreview,
+  isWholeBookPayload,
   MAX_REQUEST_NOTE_LENGTH,
+  payloadsForFormat,
   truncateRequestNote,
 } from '../utils/requestConfirmation';
 
@@ -144,5 +146,61 @@ describe('requestConfirmation utilities', () => {
     const overlong = 'a'.repeat(MAX_REQUEST_NOTE_LENGTH + 25);
     const truncated = truncateRequestNote(overlong);
     expect(truncated.length).toBe(MAX_REQUEST_NOTE_LENGTH);
+  });
+});
+
+describe('request format choice (ebook / audiobook / both)', () => {
+  const metadataBookPayload: CreateRequestPayload = {
+    book_data: {
+      title: 'Book Level',
+      author: 'Book Author',
+      provider: 'hardcover',
+      provider_id: '42',
+      content_type: 'ebook',
+    },
+    release_data: null,
+    context: { source: '*', content_type: 'ebook', request_level: 'book' },
+  };
+
+  it('offers the choice only for a whole-book request', () => {
+    expect(isWholeBookPayload(metadataBookPayload)).toBe(true);
+    expect(isWholeBookPayload(releasePayload)).toBe(false);
+    expect(
+      isWholeBookPayload({
+        ...metadataBookPayload,
+        book_data: { ...metadataBookPayload.book_data, provider: 'direct_download' },
+        context: { ...metadataBookPayload.context, source: 'direct_download' },
+      }),
+    ).toBe(false);
+  });
+
+  it('switches a single request to the chosen content type', () => {
+    const [first, extras] = payloadsForFormat(metadataBookPayload, 'audiobook');
+
+    expect(first.context.content_type).toBe('audiobook');
+    expect(first.book_data.content_type).toBe('audiobook');
+    expect(first.book_data.provider_id).toBe('42');
+    expect(extras).toEqual([]);
+  });
+
+  it('makes an ebook request and an audiobook request for both', () => {
+    const audiobookPayload = {
+      ...metadataBookPayload,
+      context: { ...metadataBookPayload.context, content_type: 'audiobook' as const },
+    };
+    const [first, extras] = payloadsForFormat(audiobookPayload, 'both');
+
+    expect(first.context.content_type).toBe('ebook');
+    expect(extras).toHaveLength(1);
+    expect(extras[0].context.content_type).toBe('audiobook');
+    expect(extras[0].book_data.content_type).toBe('audiobook');
+    expect(extras[0].context.request_level).toBe('book');
+  });
+
+  it('leaves the original request untouched', () => {
+    payloadsForFormat(metadataBookPayload, 'audiobook');
+
+    expect(metadataBookPayload.context.content_type).toBe('ebook');
+    expect(metadataBookPayload.book_data.content_type).toBe('ebook');
   });
 });

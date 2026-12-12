@@ -159,6 +159,18 @@ def hardcover_sync_settings() -> list[SettingsField]:
             ),
             default=False,
         ),
+        CheckboxField(
+            key="AUTO_DOWNLOAD_APPROVE_REQUESTS",
+            label="Auto-approve every request",
+            description=(
+                "Fulfil every pending request automatically, like Seerr's auto-approve: "
+                "requests from users who may only request (not download) are approved too, "
+                "books found through any metadata provider qualify (not only Hardcover), and "
+                "a new request is searched straight away instead of at the next cycle. "
+                "Blocked content types are still left alone."
+            ),
+            default=False,
+        ),
         OrderableListField(
             key="AUTO_DOWNLOAD_SOURCE_PRIORITY",
             label="Audiobook source priority",

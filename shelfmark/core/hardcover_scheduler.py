@@ -85,14 +85,18 @@ def run_once(*, force: bool = False) -> dict[str, Any]:
         if user_db is None or queue_release is None:
             return {"status": "unconfigured"}
 
-        from shelfmark.core.auto_download import auto_download_pending
+        from shelfmark.core.auto_download import auto_download_pending, default_provider_filter
         from shelfmark.core.hardcover_sync import sync_wishlist
 
         sync_summary: dict[str, Any] | None = None
         if force or bool(app_config.get("HARDCOVER_SYNC_ENABLED", False)):
             sync_summary = sync_wishlist(user_db, db_path=db_path)
         auto_summary = auto_download_pending(
-            user_db, queue_release=queue_release, db_path=db_path, ignore_backoff=force
+            user_db,
+            queue_release=queue_release,
+            provider_filter=default_provider_filter(),
+            db_path=db_path,
+            ignore_backoff=force,
         )
         return {"status": "ok", "sync": sync_summary, "auto_download": auto_summary}
     finally:
@@ -134,11 +138,76 @@ def run_quick_retry() -> dict[str, int] | None:
             db_path = _ctx.get("db_path")
         if user_db is None or queue_release is None:
             return None
-        from shelfmark.core.auto_download import retry_failed_downloads
+        from shelfmark.core.auto_download import default_provider_filter, retry_failed_downloads
 
-        return retry_failed_downloads(user_db, queue_release=queue_release, db_path=db_path)
+        return retry_failed_downloads(
+            user_db,
+            queue_release=queue_release,
+            provider_filter=default_provider_filter(),
+            db_path=db_path,
+        )
     finally:
         _run_lock.release()
+
+
+# How long a new request's search waits for a running cycle to finish before giving up; the
+# next cycle picks the request up anyway.
+_NEW_REQUEST_WAIT_SECONDS = 600.0
+
+
+def run_for_requests(request_ids: frozenset[int]) -> dict[str, int] | None:
+    """Search the given new requests now, waiting for a running cycle to finish first.
+
+    None when the cycle did not finish in time or the scheduler has no context yet.
+    """
+    if not _run_lock.acquire(timeout=_NEW_REQUEST_WAIT_SECONDS):
+        logger.info(
+            "Hardcover scheduler: a cycle is still running; requests %s wait for the next one",
+            sorted(request_ids),
+        )
+        return None
+    try:
+        with _ctx_lock:
+            user_db = _ctx.get("user_db")
+            queue_release = _ctx.get("queue_release")
+            db_path = _ctx.get("db_path")
+        if user_db is None or queue_release is None:
+            return None
+        from shelfmark.core.auto_download import auto_download_pending, default_provider_filter
+
+        return auto_download_pending(
+            user_db,
+            queue_release=queue_release,
+            provider_filter=default_provider_filter(),
+            db_path=db_path,
+            only_request_ids=request_ids,
+        )
+    finally:
+        _run_lock.release()
+
+
+def trigger_requests_async(request_ids: list[int]) -> bool:
+    """Search new requests straight away when "Auto-approve every request" is on.
+
+    Returns True when a background search was started.
+    """
+    from shelfmark.core.auto_download import approve_requests_enabled
+
+    ids = frozenset(int(request_id) for request_id in request_ids)
+    if not ids or not approve_requests_enabled():
+        return False
+
+    def _run() -> None:
+        try:
+            result = run_for_requests(ids)
+            if result is not None:
+                logger.info("Hardcover scheduler: new request result %s", result)
+        except Exception:
+            logger.exception("Hardcover scheduler: searching new requests %s failed", sorted(ids))
+
+    thread = threading.Thread(target=_run, daemon=True, name="AutoDownloadNewRequest")
+    thread.start()
+    return True
 
 
 def _wait_for_next_cycle() -> None:

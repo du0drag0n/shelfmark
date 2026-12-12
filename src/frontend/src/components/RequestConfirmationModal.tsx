@@ -4,13 +4,15 @@ import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useMountEffect } from '../hooks/useMountEffect';
 import { getMetadataBookInfo } from '../services/api';
-import type { CreateRequestPayload } from '../types';
-import type { RequestConfirmationPreview } from '../utils/requestConfirmation';
+import type { ContentType, CreateRequestPayload } from '../types';
+import type { FormatChoice, RequestConfirmationPreview } from '../utils/requestConfirmation';
 import {
   applyRequestNoteToPayload,
   buildRequestConfirmationPreview,
   enrichPreviewFromBook,
+  isWholeBookPayload,
   MAX_REQUEST_NOTE_LENGTH,
+  payloadsForFormat,
   truncateRequestNote,
 } from '../utils/requestConfirmation';
 import { isSourceBackedRequestPayload } from '../utils/requestPayload';
@@ -18,6 +20,8 @@ import { isSourceBackedRequestPayload } from '../utils/requestPayload';
 interface RequestConfirmationModalProps {
   payload: CreateRequestPayload | null;
   extraPayloads?: CreateRequestPayload[];
+  /** Content types the user may request; with both, a whole-book request offers a choice. */
+  formatChoices?: ContentType[];
   allowNotes: boolean;
   onConfirm: (
     payload: CreateRequestPayload,
@@ -29,6 +33,7 @@ interface RequestConfirmationModalProps {
 interface RequestConfirmationModalSessionProps {
   payload: CreateRequestPayload;
   extraPayloads?: CreateRequestPayload[];
+  formatChoices?: ContentType[];
   allowNotes: boolean;
   onConfirm: (
     payload: CreateRequestPayload,
@@ -65,10 +70,24 @@ const getRequestConfirmationSessionKey = (payload: CreateRequestPayload): string
 };
 
 const EMPTY_PAYLOADS: CreateRequestPayload[] = [];
+const EMPTY_CONTENT_TYPES: ContentType[] = [];
+
+const FORMAT_OPTIONS: Array<{ value: FormatChoice; label: string }> = [
+  { value: 'ebook', label: 'Ebook' },
+  { value: 'audiobook', label: 'Audiobook' },
+  { value: 'both', label: 'Both' },
+];
+
+const FORMAT_TITLES: Record<FormatChoice, string> = {
+  ebook: 'Request Ebook',
+  audiobook: 'Request Audiobook',
+  both: 'Request Ebook & Audiobook',
+};
 
 export function RequestConfirmationModal({
   payload,
   extraPayloads = EMPTY_PAYLOADS,
+  formatChoices = EMPTY_CONTENT_TYPES,
   allowNotes,
   onConfirm,
   onClose,
@@ -82,6 +101,7 @@ export function RequestConfirmationModal({
       key={getRequestConfirmationSessionKey(payload)}
       payload={payload}
       extraPayloads={extraPayloads}
+      formatChoices={formatChoices}
       allowNotes={allowNotes}
       onConfirm={onConfirm}
       onClose={onClose}
@@ -92,10 +112,21 @@ export function RequestConfirmationModal({
 function RequestConfirmationModalSession({
   payload,
   extraPayloads = EMPTY_PAYLOADS,
+  formatChoices = EMPTY_CONTENT_TYPES,
   allowNotes,
   onConfirm,
   onClose,
 }: RequestConfirmationModalSessionProps) {
+  // A whole-book request (no release picked) can be for the ebook, the audiobook or both,
+  // when the user may request both content types.
+  const canChooseFormat =
+    formatChoices.includes('ebook') &&
+    formatChoices.includes('audiobook') &&
+    isWholeBookPayload(payload) &&
+    extraPayloads.every(isWholeBookPayload);
+  const [format, setFormat] = useState<FormatChoice>(() =>
+    extraPayloads.length > 0 ? 'both' : payload.context.content_type,
+  );
   const [note, setNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
@@ -176,6 +207,10 @@ function RequestConfirmationModalSession({
   if (!preview) return null;
 
   const titleId = 'request-confirmation-modal-title';
+  let modalTitle = extraPayloads.length > 0 ? 'Request Book & Audiobook' : 'Request Book';
+  if (canChooseFormat) {
+    modalTitle = FORMAT_TITLES[format];
+  }
   const confirmDisabled = isSubmitting || (allowNotes && note.length > MAX_REQUEST_NOTE_LENGTH);
 
   const submit = async () => {
@@ -185,6 +220,18 @@ function RequestConfirmationModalSession({
 
     setIsSubmitting(true);
     try {
+      if (canChooseFormat) {
+        // An empty extra list (not undefined) so a single choice drops any combined extra.
+        const [firstPayload, chosenExtras] = payloadsForFormat(payload, format);
+        const success = await onConfirm(
+          applyRequestNoteToPayload(firstPayload, note, allowNotes),
+          chosenExtras,
+        );
+        if (!success) {
+          setIsSubmitting(false);
+        }
+        return;
+      }
       const nextPayload = applyRequestNoteToPayload(payload, note, allowNotes);
       const success = await onConfirm(
         nextPayload,
@@ -217,7 +264,7 @@ function RequestConfirmationModalSession({
       >
         <header className="flex items-center justify-between border-b border-(--border-muted) px-6 py-4">
           <h3 id={titleId} className="text-lg font-semibold">
-            {extraPayloads.length > 0 ? 'Request Book & Audiobook' : 'Request Book'}
+            {modalTitle}
           </h3>
           <button
             type="button"
@@ -299,6 +346,40 @@ function RequestConfirmationModalSession({
               </div>
             </div>
           </div>
+
+          {canChooseFormat && (
+            <div className="space-y-2">
+              <p id="request-format-label" className="text-sm font-medium">
+                What would you like?
+              </p>
+              <div
+                className="grid grid-cols-3 gap-2"
+                role="radiogroup"
+                aria-labelledby="request-format-label"
+              >
+                {FORMAT_OPTIONS.map((option) => {
+                  const selected = format === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setFormat(option.value)}
+                      disabled={isSubmitting}
+                      className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                        selected
+                          ? 'border-sky-600 bg-sky-600 text-white'
+                          : 'border-(--border-muted) bg-(--bg-soft) hover:bg-(--hover-surface)'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {allowNotes && (
             <div className="space-y-1">

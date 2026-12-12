@@ -1,5 +1,6 @@
-import type { Book, CreateRequestPayload } from '../types';
+import type { Book, ContentType, CreateRequestPayload } from '../types';
 import { toStringValue } from './objectHelpers';
+import { isSourceBackedRequestPayload } from './requestPayload';
 
 export const MAX_REQUEST_NOTE_LENGTH = 1000;
 
@@ -118,4 +119,34 @@ export const applyRequestNoteToPayload = (
   }
 
   return nextPayload;
+};
+
+/** What a whole-book request is for: one content type, or the ebook and the audiobook. */
+export type FormatChoice = ContentType | 'both';
+
+/** True for a request for a whole book, with no release picked and not tied to a source. */
+export const isWholeBookPayload = (payload: CreateRequestPayload): boolean =>
+  payload.context.request_level === 'book' &&
+  !payload.release_data &&
+  !isSourceBackedRequestPayload(payload);
+
+/** The same whole-book request, for the given content type. */
+const withContentType = (
+  payload: CreateRequestPayload,
+  contentType: ContentType,
+): CreateRequestPayload => ({
+  ...payload,
+  book_data: { ...payload.book_data, content_type: contentType },
+  context: { ...payload.context, content_type: contentType },
+});
+
+/** The requests to submit for a format choice: the first, then any extra (ebook first). */
+export const payloadsForFormat = (
+  payload: CreateRequestPayload,
+  format: FormatChoice,
+): [CreateRequestPayload, CreateRequestPayload[]] => {
+  if (format === 'both') {
+    return [withContentType(payload, 'ebook'), [withContentType(payload, 'audiobook')]];
+  }
+  return [withContentType(payload, format), []];
 };

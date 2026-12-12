@@ -2769,6 +2769,7 @@ function App() {
             <RequestConfirmationModal
               payload={pendingRequestPayload}
               extraPayloads={pendingRequestExtraPayloads}
+              formatChoices={allowedContentTypes}
               allowNotes={allowRequestNotes}
               onConfirm={handleConfirmRequest}
               onClose={() => {
